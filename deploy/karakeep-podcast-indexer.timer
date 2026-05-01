@@ -1,0 +1,11 @@
+[Unit]
+Description=Karakeep Podcast Indexer Timer (RFC-035)
+Requires=karakeep-podcast-indexer.service
+
+[Timer]
+OnCalendar=*-*-* 10,16:05:00
+TimeZone=Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target

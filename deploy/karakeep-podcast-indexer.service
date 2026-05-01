@@ -1,0 +1,13 @@
+[Unit]
+Description=Karakeep Podcast Indexer (RFC-035)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/karakeep_podcast_indexer.py --config /opt/karakeep-podcast-indexer/config.yaml
+WorkingDirectory=/opt/karakeep-podcast-indexer
+User=debian
+Group=debian
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=900

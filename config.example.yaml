@@ -1,0 +1,32 @@
+karakeep:
+  url: https://karakeep.dusky-anaconda.ts.net
+  token_file: /opt/karakeep-podcast-indexer/secrets/karakeep-token
+
+pocket_casts:
+  email_file: /opt/karakeep-podcast-indexer/secrets/pc-email
+  password_file: /opt/karakeep-podcast-indexer/secrets/pc-password
+
+obsidian:
+  vault_root: /mnt/storage/vault/localvault/Chris Notes
+  resources_dir: 3. Resources
+  index_file: 3. Resources/Podcast-Index.md
+
+elsegate:
+  url: http://elsegate.dusky-anaconda.ts.net:11434
+  model: mistral-small-latest
+  timeout_seconds: 180
+
+searxng:
+  url: http://pro.dusky-anaconda.ts.net:8890
+
+whisper:
+  api_key_file: /opt/karakeep-podcast-indexer/secrets/openai-key
+
+processing:
+  max_per_run: 2
+
+state:
+  file: /opt/karakeep-podcast-indexer/state.json
+
+metrics:
+  textfile_dir: /var/lib/node_exporter/textfile
