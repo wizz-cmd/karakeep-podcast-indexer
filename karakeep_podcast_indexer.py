@@ -318,21 +318,23 @@ def get_transcript(cfg: dict, meta: dict) -> str | None:
     return None
 
 
-# ── Elsegate LLM ───────────────────────────────────────────────────────────────
+# ── LLM (OpenAI-kompatibel, direkt gegen api.mistral.ai) ─────────────────────
 
-def _chat(url: str, model: str, prompt: str, timeout: int) -> str:
+def _chat(url: str, model: str, prompt: str, timeout: int, api_key: str = "") -> str:
     payload = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "stream": False,
     }).encode()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     req = Request(
-        url.rstrip("/") + "/api/chat",
+        url.rstrip("/") + "/v1/chat/completions",
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read())["message"]["content"]
+        return json.loads(resp.read())["choices"][0]["message"]["content"]
 
 
 _FULL_PROMPT = """\
@@ -385,7 +387,7 @@ Antworte NUR mit einem JSON-Objekt (keine Markdown-Fences), Schema:
 
 def analyse(cfg: dict, meta: dict, content: str, full_path: bool) -> dict | None:
     prompt_tpl = _FULL_PROMPT if full_path else _LIGHT_PROMPT
-    ec = cfg["elsegate"]
+    ec = cfg["llm"]
     content_excerpt = content[:MAX_TRANSCRIPT_CHARS if full_path else MAX_DESCRIPTION_CHARS]
     prompt = prompt_tpl.format(
         show=meta.get("show", ""),
@@ -397,7 +399,10 @@ def analyse(cfg: dict, meta: dict, content: str, full_path: bool) -> dict | None
         categories=json.dumps(PODCAST_INDEX_CATEGORIES),
     )
     try:
-        raw = _chat(ec["url"], ec["model"], prompt, ec.get("timeout_seconds", 180))
+        api_key = ""
+        if ec.get("api_key_file"):
+            api_key = Path(ec["api_key_file"]).read_text().strip()
+        raw = _chat(ec["url"], ec["model"], prompt, ec.get("timeout_seconds", 180), api_key)
         raw = raw.strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```[a-z]*\n?", "", raw).rstrip("`").strip()
