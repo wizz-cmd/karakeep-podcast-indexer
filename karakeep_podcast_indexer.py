@@ -301,6 +301,21 @@ def transcribe_whisper(mp3_url: str, openai_api_key: str) -> str | None:
         return None
 
 
+class AnalyseFailed(RuntimeError):
+    """Der LLM-Aufruf ist gescheitert — im Unterschied zu „kein Inhalt".
+
+    Beide erzeugten frueher ``None``; der Aufrufer schrieb daraufhin eine
+    Stub-Notiz UND markierte die Episode dauerhaft als verarbeitet, sodass
+    kein Lauf sie je wieder anfasste (RFC-130 Befund A).
+    """
+
+
+# Nach so vielen aufeinanderfolgenden LLM-Fehlschlaegen fuer dieselbe Episode
+# wird aufgegeben und der Stub geschrieben -- sonst blockieren dauerhaft
+# scheiternde Episoden den max_per_run-Platz fuer alle anderen.
+MAX_LLM_ATTEMPTS = 3
+
+
 def get_transcript(cfg: dict, meta: dict) -> str | None:
     """Full-Path: try web search, then Whisper fallback."""
     searxng_url = cfg.get("searxng", {}).get("url", "")
@@ -408,8 +423,11 @@ def analyse(cfg: dict, meta: dict, content: str, full_path: bool) -> dict | None
             raw = re.sub(r"^```[a-z]*\n?", "", raw).rstrip("`").strip()
         return json.loads(raw)
     except Exception as exc:
+        # RFC-130 Befund A: hier stand frueher `return None` -- derselbe Wert,
+        # den auch "keine Beschreibung vorhanden" erzeugt. Der Aufrufer konnte
+        # beide Faelle nicht trennen und verbrannte die Episode.
         LOG.warning("analyse_failed title=%r err=%s", meta.get("title"), exc)
-        return None
+        raise AnalyseFailed(f"{type(exc).__name__}: {exc}") from exc
 
 
 # ── Slug ────────────────────────────────────────────────────────────────────────
@@ -737,7 +755,24 @@ def main(config_path: str) -> None:
         else:
             light_count += 1
 
-        info = analyse(cfg, meta, content, full) if content else None
+        attempts = int(state.get("failed_attempts", {}).get(ep_uuid, 0))
+        info = None
+        if content:
+            try:
+                info = analyse(cfg, meta, content, full)
+            except AnalyseFailed as exc:
+                attempts += 1
+                if attempts < MAX_LLM_ATTEMPTS:
+                    # Weder Notiz noch State -- der naechste Lauf holt es nach.
+                    state.setdefault("failed_attempts", {})[ep_uuid] = attempts
+                    save_state(state_path, state)
+                    LOG.warning(
+                        "llm_failed_retry_pending ep_uuid=%s attempt=%d/%d err=%s",
+                        ep_uuid, attempts, MAX_LLM_ATTEMPTS, exc,
+                    )
+                    continue
+                LOG.error("llm_failed_giving_up ep_uuid=%s attempts=%d err=%s",
+                          ep_uuid, attempts, exc)
         note = build_note(meta, info, transcript, full)
         write_note(vault_root, resources_dir, slug, note)
 
@@ -751,6 +786,7 @@ def main(config_path: str) -> None:
 
         processed_uuids.add(ep_uuid)
         state["processed_episode_uuids"] = list(processed_uuids)
+        state.get("failed_attempts", {}).pop(ep_uuid, None)
         save_state(state_path, state)
         LOG.info("done ep_uuid=%s path=%s", ep_uuid, "full" if full else "light")
         processed_this_run += 1
