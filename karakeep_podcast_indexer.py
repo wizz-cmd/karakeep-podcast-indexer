@@ -640,8 +640,15 @@ def update_podcast_index(index_path: Path, slug: str, title: str,
 
 # ── Prometheus Metrics ─────────────────────────────────────────────────────────
 
+def bump(state: dict, name: str, label: str, by: int = 1) -> None:
+    """Erhoeht einen kumulativen Zaehler im State (ueberlebt den Timer-Job)."""
+    state.setdefault("counters", {}).setdefault(name, {})
+    state["counters"][name][label] = int(state["counters"][name].get(label, 0)) + by
+
+
 def write_metrics(textfile_dir: str, total: int, this_run: int,
-                  full_this_run: int, light_this_run: int) -> None:
+                  full_this_run: int, light_this_run: int,
+                  state: dict | None = None) -> None:
     ts = int(datetime.now(timezone.utc).timestamp())
     content = (
         "# HELP karakeep_podcast_indexer_episodes_total Total podcast episodes indexed\n"
@@ -660,9 +667,44 @@ def write_metrics(textfile_dir: str, total: int, this_run: int,
         "# TYPE karakeep_podcast_indexer_light_path_this_run gauge\n"
         f"karakeep_podcast_indexer_light_path_this_run {light_this_run}\n"
     )
+    # RFC-130 Phase 3: Signale, die die Fehlerklasse treffen statt den Prozess.
+    # Die Metriken oben koennen einen Lauf, der jede Episode an einem LLM-Fehler
+    # verbrennt, nicht von einem Lauf ohne Arbeit unterscheiden.
+    state = state or {}
+    counters = state.get("counters", {})
+    stubs = counters.get("stub_notes_total", {})
+    calls = counters.get("llm_calls_total", {})
+    pending = len(state.get("failed_attempts", {}))
+    lines = [
+        "# HELP karakeep_podcast_indexer_stub_notes_total Stub-Notizen kumulativ, nach Ursache",
+        "# TYPE karakeep_podcast_indexer_stub_notes_total counter",
+    ]
+    for reason in ("no_transcript", "llm_error"):
+        lines.append(
+            f'karakeep_podcast_indexer_stub_notes_total{{reason="{reason}"}} '
+            f"{int(stubs.get(reason, 0))}"
+        )
+    lines += [
+        "# HELP karakeep_podcast_indexer_llm_calls_total LLM-Aufrufe kumulativ, nach Ergebnis",
+        "# TYPE karakeep_podcast_indexer_llm_calls_total counter",
+    ]
+    for outcome in ("ok", "error"):
+        lines.append(
+            f'karakeep_podcast_indexer_llm_calls_total{{outcome="{outcome}"}} '
+            f"{int(calls.get(outcome, 0))}"
+        )
+    lines += [
+        "# HELP karakeep_podcast_indexer_pending_retries Episoden, die auf einen Wiederholungsversuch warten",
+        "# TYPE karakeep_podcast_indexer_pending_retries gauge",
+        f"karakeep_podcast_indexer_pending_retries {pending}",
+    ]
+    content += "\n".join(lines) + "\n"
+
     path = Path(textfile_dir) / "karakeep_podcast_indexer.prom"
-    path.write_text(content)
-    LOG.info("metrics_written path=%s", path)
+    tmp = path.with_suffix(".prom.tmp")
+    tmp.write_text(content)
+    tmp.replace(path)  # atomar: node_exporter darf nie eine halbe Datei lesen
+    LOG.info("metrics_written path=%s pending_retries=%d", path, pending)
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -697,7 +739,7 @@ def main(config_path: str) -> None:
 
     if not new_episodes:
         LOG.info("nothing_to_do")
-        _maybe_write_metrics(cfg, processed_uuids, 0, 0, 0)
+        _maybe_write_metrics(cfg, processed_uuids, 0, 0, 0, state)
         return
 
     processed_this_run = full_count = light_count = 0
@@ -760,7 +802,9 @@ def main(config_path: str) -> None:
         if content:
             try:
                 info = analyse(cfg, meta, content, full)
+                bump(state, "llm_calls_total", "ok")
             except AnalyseFailed as exc:
+                bump(state, "llm_calls_total", "error")
                 attempts += 1
                 if attempts < MAX_LLM_ATTEMPTS:
                     # Weder Notiz noch State -- der naechste Lauf holt es nach.
@@ -773,6 +817,11 @@ def main(config_path: str) -> None:
                     continue
                 LOG.error("llm_failed_giving_up ep_uuid=%s attempts=%d err=%s",
                           ep_uuid, attempts, exc)
+        if info is None:
+            # Stub-Notiz. "llm_error" ist der Datenverlust-Kandidat und traegt
+            # den Alert; ohne Inhalt ist "no_transcript" der legitime Fall.
+            bump(state, "stub_notes_total",
+                 "llm_error" if content else "no_transcript")
         note = build_note(meta, info, transcript, full)
         write_note(vault_root, resources_dir, slug, note)
 
@@ -792,13 +841,14 @@ def main(config_path: str) -> None:
         processed_this_run += 1
 
     LOG.info("run_complete processed=%d full=%d light=%d", processed_this_run, full_count, light_count)
-    _maybe_write_metrics(cfg, processed_uuids, processed_this_run, full_count, light_count)
+    _maybe_write_metrics(cfg, processed_uuids, processed_this_run, full_count, light_count, state)
 
 
-def _maybe_write_metrics(cfg: dict, uuids: set, this_run: int, full: int, light: int) -> None:
+def _maybe_write_metrics(cfg: dict, uuids: set, this_run: int, full: int, light: int,
+                         state: dict | None = None) -> None:
     metrics_dir = cfg.get("metrics", {}).get("textfile_dir")
     if metrics_dir:
-        write_metrics(metrics_dir, len(uuids), this_run, full, light)
+        write_metrics(metrics_dir, len(uuids), this_run, full, light, state)
 
 
 if __name__ == "__main__":
